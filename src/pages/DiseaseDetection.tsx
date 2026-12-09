@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { Bug, ArrowLeft, Loader2, Upload, Camera } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ const DiseaseDetection = () => {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastSubmittedRef = useRef<{ imageBase64: string; cropType: string; symptoms: string; language: string } | null>(null);
   const [formData, setFormData] = useState({
     cropType: "",
     symptoms: "",
@@ -50,9 +51,118 @@ const DiseaseDetection = () => {
     }
   };
 
+  const runDiagnosis = useCallback(
+    async (payload: { imageBase64: string; cropType: string; symptoms: string }, targetLang: string) => {
+      setIsLoading(true);
+      setResponse("");
+
+      try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError || !session?.access_token) {
+          toast({
+            title: "Login Required",
+            description: "Please log in to analyze crops securely.",
+            variant: "destructive",
+          });
+          navigate("/auth");
+          return;
+        }
+
+        lastSubmittedRef.current = { ...payload, language: targetLang };
+
+        const resp = await fetch(CHAT_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            imageBase64: payload.imageBase64,
+            cropType: payload.cropType,
+            symptoms: payload.symptoms,
+            language: targetLang,
+          }),
+        });
+
+        if (!resp.ok || !resp.body) {
+          if (resp.status === 401) {
+            toast({ title: "Login Required", description: "Please log in and try again.", variant: "destructive" });
+            navigate("/auth");
+            return;
+          }
+          if (resp.status === 429) {
+            toast({ title: "Rate Limited", description: "Please try again later.", variant: "destructive" });
+            return;
+          }
+          if (resp.status === 402) {
+            toast({ title: "Credits Required", description: "Please add credits to continue.", variant: "destructive" });
+            return;
+          }
+          throw new Error("Failed to analyze");
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let textBuffer = "";
+        let fullResponse = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          textBuffer += decoder.decode(value, { stream: true });
+
+          let newlineIndex: number;
+          while ((newlineIndex = textBuffer.indexOf("\n")) !== -1) {
+            let line = textBuffer.slice(0, newlineIndex);
+            textBuffer = textBuffer.slice(newlineIndex + 1);
+
+            if (line.endsWith("\r")) line = line.slice(0, -1);
+            if (line.startsWith(":") || line.trim() === "") continue;
+            if (!line.startsWith("data: ")) continue;
+
+            const jsonStr = line.slice(6).trim();
+            if (jsonStr === "[DONE]") break;
+
+            try {
+              const parsed = JSON.parse(jsonStr);
+              const content = parsed.choices?.[0]?.delta?.content;
+              if (content) {
+                fullResponse += content;
+                setResponse(fullResponse);
+              }
+            } catch {
+              textBuffer = line + "\n" + textBuffer;
+              break;
+            }
+          }
+        }
+      } catch (error) {
+        console.error("Error:", error);
+        toast({
+          title: t("common.error"),
+          description: "Failed to analyze. Please try again.",
+          variant: "destructive",
+        });
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [navigate, t, toast],
+  );
+
+  // Re-generate diagnosis in new language when header language changes
+  useEffect(() => {
+    const prev = lastSubmittedRef.current;
+    if (!prev || prev.language === language) return;
+    runDiagnosis(
+      { imageBase64: prev.imageBase64, cropType: prev.cropType, symptoms: prev.symptoms },
+      language,
+    );
+  }, [language, runDiagnosis]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
     if (!imageBase64 && !formData.symptoms) {
       toast({
         title: t("common.error"),
@@ -62,101 +172,14 @@ const DiseaseDetection = () => {
       return;
     }
 
-    setIsLoading(true);
-    setResponse("");
-
-    try {
-      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-      if (sessionError || !session?.access_token) {
-        toast({
-          title: "Login Required",
-          description: "Please log in to analyze crops securely.",
-          variant: "destructive",
-        });
-        navigate("/auth");
-        return;
-      }
-
-      const resp = await fetch(CHAT_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          imageBase64,
-          cropType: formData.cropType,
-          symptoms: formData.symptoms,
-          language,
-        }),
-      });
-
-      if (!resp.ok || !resp.body) {
-        if (resp.status === 401) {
-          toast({ title: "Login Required", description: "Please log in and try again.", variant: "destructive" });
-          navigate("/auth");
-          return;
-        }
-        if (resp.status === 429) {
-          toast({ title: "Rate Limited", description: "Please try again later.", variant: "destructive" });
-          return;
-        }
-        if (resp.status === 402) {
-          toast({ title: "Credits Required", description: "Please add credits to continue.", variant: "destructive" });
-          return;
-        }
-        throw new Error("Failed to analyze");
-      }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let textBuffer = "";
-      let fullResponse = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        textBuffer += decoder.decode(value, { stream: true });
-
-        let newlineIndex: number;
-        while ((newlineIndex = textBuffer.indexOf("\n")) !== -1) {
-          let line = textBuffer.slice(0, newlineIndex);
-          textBuffer = textBuffer.slice(newlineIndex + 1);
-
-          if (line.endsWith("\r")) line = line.slice(0, -1);
-          if (line.startsWith(":") || line.trim() === "") continue;
-          if (!line.startsWith("data: ")) continue;
-
-          const jsonStr = line.slice(6).trim();
-          if (jsonStr === "[DONE]") break;
-
-          try {
-            const parsed = JSON.parse(jsonStr);
-            const content = parsed.choices?.[0]?.delta?.content;
-            if (content) {
-              fullResponse += content;
-              setResponse(fullResponse);
-            }
-          } catch {
-            textBuffer = line + "\n" + textBuffer;
-            break;
-          }
-        }
-      }
-    } catch (error) {
-      console.error("Error:", error);
-      toast({
-        title: t("common.error"),
-        description: "Failed to analyze. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsLoading(false);
-    }
+    await runDiagnosis(
+      { imageBase64, cropType: formData.cropType, symptoms: formData.symptoms },
+      language,
+    );
   };
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-slate-50">
       <Header />
       
       <main className="pt-24 pb-16">
@@ -168,20 +191,20 @@ const DiseaseDetection = () => {
           
           <div className="max-w-4xl mx-auto">
             <div className="flex items-center gap-3 mb-6">
-              <div className="w-12 h-12 rounded-xl bg-secondary/20 flex items-center justify-center">
-                <Bug className="w-6 h-6 text-secondary-foreground" />
+              <div className="w-12 h-12 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center">
+                <Bug className="w-6 h-6 text-amber-700" />
               </div>
               <div>
-                <h1 className="text-3xl font-bold font-display gradient-text">{t("diseaseDetection.title")}</h1>
-                <p className="text-muted-foreground">{t("diseaseDetection.subtitle")}</p>
+                <h1 className="text-3xl font-bold font-display text-slate-900">{t("diseaseDetection.title")}</h1>
+                <p className="text-slate-600">{t("diseaseDetection.subtitle")}</p>
               </div>
             </div>
 
             <div className="grid lg:grid-cols-2 gap-8">
               {/* Form */}
-              <div className="neon-border rounded-2xl p-6">
+              <div className="bg-white rounded-2xl border-2 border-amber-300 p-6 shadow-md">
                 <div className="relative z-10">
-                <h2 className="text-xl font-semibold mb-4 gradient-text">{t("diseaseDetection.uploadTitle")}</h2>
+                <h2 className="text-xl font-semibold mb-4 text-amber-800">{t("diseaseDetection.uploadTitle")}</h2>
                 <form onSubmit={handleSubmit} className="space-y-4">
                   {/* Image Upload */}
                   <div className="space-y-2">
@@ -198,7 +221,7 @@ const DiseaseDetection = () => {
                         <img 
                           src={imagePreview} 
                           alt="Uploaded leaf" 
-                          className="w-full h-48 object-cover rounded-xl border border-border/60"
+                          className="w-full h-48 object-cover rounded-xl border border-amber-300"
                         />
                         <Button
                           type="button"
@@ -216,12 +239,12 @@ const DiseaseDetection = () => {
                     ) : (
                       <div
                         onClick={() => fileInputRef.current?.click()}
-                        className="neon-border neon-border-thin w-full h-48 rounded-xl flex flex-col items-center justify-center cursor-pointer"
+                        className="w-full h-48 rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/50 hover:bg-amber-50 hover:border-amber-400 transition-colors flex flex-col items-center justify-center cursor-pointer"
                       >
                         <div className="relative z-10 flex flex-col items-center">
-                          <Upload className="w-8 h-8 text-primary mb-2" />
-                          <p className="text-sm text-foreground/80">{t("diseaseDetection.uploadDesc")}</p>
-                          <p className="text-xs text-muted-foreground mt-1">Max 5MB, JPG/PNG</p>
+                          <Upload className="w-8 h-8 text-amber-600 mb-2" />
+                          <p className="text-sm font-medium text-slate-700">{t("diseaseDetection.uploadDesc")}</p>
+                          <p className="text-xs text-slate-500 mt-1">Max 5MB, JPG/PNG</p>
                         </div>
                       </div>
                     )}
@@ -231,7 +254,7 @@ const DiseaseDetection = () => {
                     <Label htmlFor="cropType">{t("diseaseDetection.cropType")}</Label>
                     <Input
                       id="cropType"
-                      className="neon-input"
+                      className="bg-white border-slate-300 focus-visible:ring-amber-500"
                       placeholder={t("diseaseDetection.cropTypePlaceholder")}
                       value={formData.cropType}
                       onChange={(e) => setFormData({ ...formData, cropType: e.target.value })}
@@ -242,7 +265,7 @@ const DiseaseDetection = () => {
                     <Label htmlFor="symptoms">{t("diseaseDetection.symptoms")}</Label>
                     <Textarea
                       id="symptoms"
-                      className="neon-input"
+                      className="bg-white border-slate-300 focus-visible:ring-amber-500"
                       placeholder={t("diseaseDetection.symptomsPlaceholder")}
                       value={formData.symptoms}
                       onChange={(e) => setFormData({ ...formData, symptoms: e.target.value })}
@@ -250,8 +273,7 @@ const DiseaseDetection = () => {
                     />
                   </div>
 
-                  <button type="submit" disabled={isLoading} className="neon-border neon-border-thin w-full rounded-full disabled:opacity-60">
-                    <span className="relative z-10 flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-medium text-foreground">
+                  <Button type="submit" disabled={isLoading} className="w-full rounded-full bg-amber-600 hover:bg-amber-700 text-white shadow-sm">
                     {isLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 mr-2 animate-spin" />
@@ -263,23 +285,22 @@ const DiseaseDetection = () => {
                         {t("diseaseDetection.analyze")}
                       </>
                     )}
-                    </span>
-                  </button>
+                  </Button>
                 </form>
                 </div>
               </div>
 
               {/* Results */}
-              <div className="neon-border rounded-2xl p-6">
+              <div className="bg-white rounded-2xl border-2 border-amber-300 p-6 shadow-md">
                 <div className="relative z-10">
-                <h2 className="text-xl font-semibold mb-4 gradient-text">AI Diagnosis</h2>
+                <h2 className="text-xl font-semibold mb-4 text-amber-800">AI Diagnosis</h2>
                 {response ? (
                   <div className="prose prose-sm max-w-none text-foreground">
                     <ReactMarkdown>{response}</ReactMarkdown>
                   </div>
                 ) : (
-                  <div className="text-center text-muted-foreground py-12">
-                    <Bug className="w-12 h-12 mx-auto mb-4 opacity-30 text-primary" />
+                  <div className="text-center text-slate-500 py-12 bg-amber-50/40 rounded-xl border border-amber-100">
+                    <Bug className="w-12 h-12 mx-auto mb-4 text-amber-400" />
                     <p>{t("diseaseDetection.subtitle")}</p>
                   </div>
                 )}

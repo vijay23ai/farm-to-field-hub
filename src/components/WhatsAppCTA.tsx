@@ -28,9 +28,9 @@ const WhatsAppCTA = () => {
   };
 
   return (
-    <section className="py-16 bg-gradient-to-br from-primary/5 via-background to-accent/5">
+    <section className="py-16 bg-slate-50/70 border-y border-slate-100">
       <div className="container mx-auto px-4">
-        <Card className="max-w-3xl mx-auto p-8 md:p-12 border-2 border-primary/20 shadow-xl">
+        <Card className="max-w-3xl mx-auto p-8 md:p-12 border-2 border-orange-300 shadow-md bg-white">
           <div className="flex flex-col items-center text-center gap-6">
             <div className="relative">
               <div className="w-20 h-20 rounded-full bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center shadow-lg">

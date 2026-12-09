@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { MessageCircle, ArrowLeft, Loader2, MapPin, Cloud, Send, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -24,10 +24,23 @@ const AskAI = () => {
   const { weather, fetchWeather } = useWeather();
   const { t, language } = useLanguage();
   const voice = useVoice({ language });
+  const suggestedQuestions = [
+    t("askAi.exampleCrop"),
+    t("askAi.examplePests"),
+    t("askAi.exampleWater"),
+  ];
   const [isLoading, setIsLoading] = useState(false);
   const [response, setResponse] = useState("");
   const [question, setQuestion] = useState("");
   const [autoSpeak, setAutoSpeak] = useState(false);
+  const lastSubmittedRef = useRef<{
+    question: string;
+    location: string;
+    crop: string;
+    season: string;
+    weather: Record<string, unknown> | null;
+    language: string;
+  } | null>(null);
   const [formData, setFormData] = useState({
     crop: "",
     season: "",
@@ -56,9 +69,131 @@ const AskAI = () => {
     }
   }, [location.latitude, location.longitude, fetchWeather, weather.loading, weather.temperature]);
 
+  const runAskAi = useCallback(
+    async (
+      payload: {
+        question: string;
+        location: string;
+        crop: string;
+        season: string;
+        weather: Record<string, unknown> | null;
+      },
+      targetLang: string,
+    ) => {
+      setIsLoading(true);
+      setResponse("");
+
+      try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError || !session?.access_token) {
+          toast({
+            title: "Login Required",
+            description: "Please log in to get AI response securely.",
+            variant: "destructive",
+          });
+          navigate("/auth");
+          return;
+        }
+
+        lastSubmittedRef.current = { ...payload, language: targetLang };
+
+        const resp = await fetch(CHAT_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            ...payload,
+            language: targetLang,
+          }),
+        });
+
+        if (!resp.ok || !resp.body) {
+          if (resp.status === 401) {
+            toast({ title: "Login Required", description: "Please log in and try again.", variant: "destructive" });
+            navigate("/auth");
+            return;
+          }
+          if (resp.status === 429) {
+            toast({ title: "Rate Limited", description: "Please try again later.", variant: "destructive" });
+            return;
+          }
+          if (resp.status === 402) {
+            toast({ title: "Credits Required", description: "Please add credits to continue.", variant: "destructive" });
+            return;
+          }
+          throw new Error("Failed to get response");
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let textBuffer = "";
+        let fullResponse = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          textBuffer += decoder.decode(value, { stream: true });
+
+          let newlineIndex: number;
+          while ((newlineIndex = textBuffer.indexOf("\n")) !== -1) {
+            let line = textBuffer.slice(0, newlineIndex);
+            textBuffer = textBuffer.slice(newlineIndex + 1);
+
+            if (line.endsWith("\r")) line = line.slice(0, -1);
+            if (line.startsWith(":") || line.trim() === "") continue;
+            if (!line.startsWith("data: ")) continue;
+
+            const jsonStr = line.slice(6).trim();
+            if (jsonStr === "[DONE]") break;
+
+            try {
+              const parsed = JSON.parse(jsonStr);
+              const content = parsed.choices?.[0]?.delta?.content;
+              if (content) {
+                fullResponse += content;
+                setResponse(fullResponse);
+              }
+            } catch {
+              textBuffer = line + "\n" + textBuffer;
+              break;
+            }
+          }
+        }
+      } catch (error) {
+        console.error("Error:", error);
+        toast({
+          title: t("common.error"),
+          description: "Failed to get AI response. Please try again.",
+          variant: "destructive",
+        });
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [navigate, t, toast],
+  );
+
+  // Re-generate Ask AI answer in new language when header language changes
+  useEffect(() => {
+    const prev = lastSubmittedRef.current;
+    if (!prev || prev.language === language) return;
+    runAskAi(
+      {
+        question: prev.question,
+        location: prev.location,
+        crop: prev.crop,
+        season: prev.season,
+        weather: prev.weather,
+      },
+      language,
+    );
+  }, [language, runAskAi]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
     if (!question.trim()) {
       toast({
         title: t("common.error"),
@@ -68,104 +203,21 @@ const AskAI = () => {
       return;
     }
 
-    setIsLoading(true);
-    setResponse("");
-
-    try {
-      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-      if (sessionError || !session?.access_token) {
-        toast({
-          title: "Login Required",
-          description: "Please log in to get AI response securely.",
-          variant: "destructive",
-        });
-        navigate("/auth");
-        return;
-      }
-
-      const resp = await fetch(CHAT_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          question,
-          language,
-          location: location.city && location.state ? `${location.city}, ${location.state}` : "",
-          crop: formData.crop,
-          season: formData.season,
-          weather: weather.temperature ? {
-            temperature: weather.temperature,
-            humidity: weather.humidity,
-            rainfall: weather.rainfall,
-            forecast: weather.forecast,
-          } : null,
-        }),
-      });
-
-      if (!resp.ok || !resp.body) {
-        if (resp.status === 401) {
-          toast({ title: "Login Required", description: "Please log in and try again.", variant: "destructive" });
-          navigate("/auth");
-          return;
-        }
-        if (resp.status === 429) {
-          toast({ title: "Rate Limited", description: "Please try again later.", variant: "destructive" });
-          return;
-        }
-        if (resp.status === 402) {
-          toast({ title: "Credits Required", description: "Please add credits to continue.", variant: "destructive" });
-          return;
-        }
-        throw new Error("Failed to get response");
-      }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let textBuffer = "";
-      let fullResponse = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        textBuffer += decoder.decode(value, { stream: true });
-
-        let newlineIndex: number;
-        while ((newlineIndex = textBuffer.indexOf("\n")) !== -1) {
-          let line = textBuffer.slice(0, newlineIndex);
-          textBuffer = textBuffer.slice(newlineIndex + 1);
-
-          if (line.endsWith("\r")) line = line.slice(0, -1);
-          if (line.startsWith(":") || line.trim() === "") continue;
-          if (!line.startsWith("data: ")) continue;
-
-          const jsonStr = line.slice(6).trim();
-          if (jsonStr === "[DONE]") break;
-
-          try {
-            const parsed = JSON.parse(jsonStr);
-            const content = parsed.choices?.[0]?.delta?.content;
-            if (content) {
-              fullResponse += content;
-              setResponse(fullResponse);
-            }
-          } catch {
-            textBuffer = line + "\n" + textBuffer;
-            break;
-          }
-        }
-      }
-    } catch (error) {
-      console.error("Error:", error);
-      toast({
-        title: t("common.error"),
-        description: "Failed to get AI response. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsLoading(false);
-    }
+    await runAskAi(
+      {
+        question,
+        location: location.city && location.state ? `${location.city}, ${location.state}` : "",
+        crop: formData.crop,
+        season: formData.season,
+        weather: weather.temperature ? {
+          temperature: weather.temperature,
+          humidity: weather.humidity,
+          rainfall: weather.rainfall,
+          forecast: weather.forecast,
+        } : null,
+      },
+      language,
+    );
   };
 
   return (
@@ -348,6 +400,24 @@ const AskAI = () => {
                       />
                     </div>
 
+                    <div className="space-y-2" aria-label={t("askAi.examplesTitle")}>
+                      <p className="text-xs font-medium text-muted-foreground">{t("askAi.examplesTitle")}</p>
+                      <div className="flex flex-wrap gap-2">
+                        {suggestedQuestions.map((suggestion) => (
+                          <Button
+                            key={suggestion}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-auto min-h-8 whitespace-normal text-left"
+                            onClick={() => setQuestion(suggestion)}
+                          >
+                            {suggestion}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="flex gap-2">
                       <Button type="submit" className="flex-1" disabled={isLoading}>
                         {isLoading ? (
@@ -389,11 +459,11 @@ const AskAI = () => {
                   <div className="mt-6">
                     <h3 className="font-semibold mb-3">AI Response</h3>
                     {response ? (
-                      <div className="prose prose-sm max-w-none text-foreground bg-accent/30 rounded-xl p-4">
+                      <div className="prose prose-sm max-w-none text-foreground bg-secondary/70 border border-border rounded-xl p-4">
                         <ReactMarkdown>{response}</ReactMarkdown>
                       </div>
                     ) : (
-                      <div className="text-center text-muted-foreground py-8 bg-accent/20 rounded-xl">
+                      <div className="text-center text-muted-foreground py-8 bg-secondary/50 rounded-xl">
                         <MessageCircle className="w-10 h-10 mx-auto mb-3 opacity-20" />
                         <p className="text-sm">{t("askAi.subtitle")}</p>
                       </div>

@@ -34,7 +34,7 @@ const FeaturesSection = () => {
             <Link
               key={f.href}
               to={f.href}
-              className={`prestige-card group animate-fade-up delay-${((i % 5) + 1) * 100}`}
+              className={`prestige-card border-2 border-orange-300 hover:border-orange-400 group animate-fade-up delay-${((i % 5) + 1) * 100}`}
             >
               <div className="relative z-10 flex flex-col h-full">
                 <div className="flex items-start justify-between mb-6">

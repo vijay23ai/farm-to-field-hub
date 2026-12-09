@@ -1,40 +1,14 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
-};
-
-const languageNames: Record<string, string> = {
-  en: "English",
-  te: "Telugu",
-  hi: "Hindi",
-  ta: "Tamil",
-  kn: "Kannada",
-  mr: "Marathi",
-};
-
-async function requireAuthenticatedUser(req: Request) {
-  const authHeader = req.headers.get("Authorization") || "";
-  if (!authHeader.startsWith("Bearer ")) return null;
-
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  if (!supabaseUrl || !supabaseAnonKey) {
-    console.error("Authentication service is not configured");
-    return null;
-  }
-
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { Authorization: authHeader } },
-  });
-
-  const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user) return null;
-  return data.user;
-}
+import { formatDatasetRagPrompt, queryCropDataset } from "../_shared/crop-dataset.ts";
+import {
+  corsHeaders,
+  jsonResponse,
+  requireAuthenticatedUser,
+  resolveLanguage,
+  retrieveRagForEdgeRequest,
+  sanitizeText,
+  streamAiGatewayWithRag,
+} from "../_shared/edge-runtime.ts";
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -42,53 +16,35 @@ serve(async (req) => {
   }
 
   try {
-    const user = await requireAuthenticatedUser(req);
-    if (!user) {
-      return new Response(JSON.stringify({ error: "Authentication required" }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    const auth = await requireAuthenticatedUser(req);
+    if (!auth) {
+      return jsonResponse({ error: "Authentication required" }, 401);
     }
 
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== "object") {
-      return new Response(JSON.stringify({ error: "Invalid request body" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return jsonResponse({ error: "Invalid request body" }, 400);
     }
-    const sanitize = (v: unknown, max = 200) =>
-      typeof v === "string" ? v.replace(/[\r\n]+/g, " ").trim().slice(0, max) : "";
-    const soilType = sanitize((body as any).soilType, 100);
-    const climate = sanitize((body as any).climate, 100);
-    const location = sanitize((body as any).location, 200);
-    const waterAvailability = sanitize((body as any).waterAvailability, 100);
-    const farmSize = sanitize((body as any).farmSize, 50);
+    const soilType = sanitizeText((body as any).soilType, 100);
+    const climate = sanitizeText((body as any).climate, 100);
+    const location = sanitizeText((body as any).location, 200);
+    const waterAvailability = sanitizeText((body as any).waterAvailability, 100);
+    const farmSize = sanitizeText((body as any).farmSize, 50);
     const weather = (body as any).weather && typeof (body as any).weather === "object" ? (body as any).weather : null;
     const coordinates = (body as any).coordinates && typeof (body as any).coordinates === "object" ? (body as any).coordinates : null;
-    const rawLang = sanitize((body as any).language, 5) || "en";
-    const allowedLangs = ["en", "te", "hi", "ta", "kn", "mr"];
-    const language = allowedLangs.includes(rawLang) ? rawLang : "en";
+    const { language, languageName } = resolveLanguage((body as any).language);
 
     if (!soilType || !location) {
-      return new Response(JSON.stringify({ error: "Missing required fields" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return jsonResponse({ error: "Missing required fields" }, 400);
     }
 
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
     if (!LOVABLE_API_KEY) {
       console.error("LOVABLE_API_KEY not configured");
-      return new Response(JSON.stringify({ error: "Service temporarily unavailable" }), {
-        status: 503,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return jsonResponse({ error: "Service temporarily unavailable" }, 503);
     }
 
-    const languageName = languageNames[language] || "English";
-
-    const systemPrompt = `You are AgriPath AI, a LLaMA-powered smart farming assistant.
+    const systemPrompt = `You are AgriPath AI, a smart farming assistant powered by Gemini.
 
 CRITICAL INSTRUCTION:
 The entire response must be in ${languageName} language ONLY.
@@ -125,85 +81,71 @@ Guidelines:
       const w = weather as any;
       weatherContext = `
 Weather Data:
-- Temperature: ${sanitize(w.temperature, 20)} °C
-- Humidity: ${sanitize(w.humidity, 20)} %
-- Rainfall: ${sanitize(w.rainfall, 50)}
-- Weather Forecast: ${sanitize(w.forecast, 200)}`;
+- Temperature: ${sanitizeText(w.temperature, 20)} °C
+- Humidity: ${sanitizeText(w.humidity, 20)} %
+- Rainfall: ${sanitizeText(w.rainfall, 50)}
+- Weather Forecast: ${sanitizeText(w.forecast, 200)}`;
     }
 
     let coordContext = "";
     if (coordinates) {
       const c = coordinates as any;
       coordContext = `
-- Latitude: ${sanitize(String(c.latitude), 30)}
-- Longitude: ${sanitize(String(c.longitude), 30)}`;
+- Latitude: ${sanitizeText(String(c.latitude), 30)}
+- Longitude: ${sanitizeText(String(c.longitude), 30)}`;
     }
+
+    const datasetMatches = queryCropDataset(
+      {
+        soilType,
+        climate,
+        waterAvailability,
+        location,
+        farmSize,
+        temperature: weather && typeof (weather as any).temperature === "number" ? (weather as any).temperature : undefined,
+        humidity: weather && typeof (weather as any).humidity === "number" ? (weather as any).humidity : undefined,
+      },
+      3,
+    );
+
+    const { docs: ragDocs } = await retrieveRagForEdgeRequest({
+      query: `${soilType} soil crops ${climate} ${waterAvailability} ${datasetMatches.map((m) => m.record.crop).join(" ")}`,
+      contextHints: [location, farmSize],
+      preferredCategories: ["soil", "crop", "irrigation"],
+      authHeader: auth.authHeader,
+      topK: 4,
+    });
+
+    const datasetRagContext = formatDatasetRagPrompt(datasetMatches, ragDocs);
 
     const userPrompt = `Farmer Context:
 - Location: ${location}${coordContext}
 - Soil Type: ${soilType}
+- Weather / Climate: ${climate || "Not specified"}
 - Land Size: ${farmSize}
 - Season: Current season
 - Water Source: ${waterAvailability}
 ${weatherContext}
+${datasetRagContext ? `\n${datasetRagContext}` : ""}
 
 Your tasks:
-1. Analyze the farm and weather conditions.
-2. Recommend the top 2–3 most suitable crops.
-3. Explain clearly why each crop is suitable.
-4. Select the best crop and recommend it.
-
-For the selected crop, provide complete guidance.
+1. Ground your recommendations in the retrieved Crop Dataset matches above (cite their exact match %, NPK, pH, varieties, yield, and MSP/market rates).
+2. Explain clearly why the top 2–3 matched crops fit the farmer's soil, weather, and water conditions.
+3. Provide concise, actionable cultivation tips for the #1 matched crop.
 
 IMPORTANT: Respond ONLY in ${languageName} language.`;
 
-    console.log("Crop advisor request:", { soilType, climate, location, farmSize, hasWeather: !!weather, language });
+    console.log("Crop advisor request:", { soilType, climate, location, farmSize, hasWeather: !!weather, ragMatches: ragDocs.length, language });
 
-    const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "google/gemini-3-flash-preview",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        stream: true,
-      }),
-    });
-
-    if (!response.ok) {
-      if (response.status === 429) {
-        return new Response(JSON.stringify({ error: "Rate limits exceeded, please try again later." }), {
-          status: 429,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      if (response.status === 402) {
-        return new Response(JSON.stringify({ error: "Payment required, please add credits." }), {
-          status: 402,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      const text = await response.text();
-      console.error("AI gateway error:", response.status, text);
-      return new Response(JSON.stringify({ error: "AI gateway error" }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    return new Response(response.body, {
-      headers: { ...corsHeaders, "Content-Type": "text/event-stream" },
+    return await streamAiGatewayWithRag({
+      apiKey: LOVABLE_API_KEY,
+      systemPrompt,
+      userContent: userPrompt,
+      ragDocs,
+      language,
     });
   } catch (error) {
     console.error("Crop advisor error:", error);
-    return new Response(JSON.stringify({ error: "An error occurred processing your request. Please try again." }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return jsonResponse({ error: "An error occurred processing your request. Please try again." }, 500);
   }
 });

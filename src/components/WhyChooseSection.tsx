@@ -32,7 +32,7 @@ const WhyChooseSection = () => {
               {benefits.map((b, i) => (
                 <div
                   key={b.title}
-                  className={`gold-border p-5 flex gap-5 items-start animate-fade-up delay-${(i + 1) * 100}`}
+                  className={`bg-white rounded-2xl border-2 border-orange-300 shadow-sm p-5 flex gap-5 items-start animate-fade-up delay-${(i + 1) * 100}`}
                 >
                   <div className="relative z-10 flex gap-5 items-start w-full">
                     <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-primary/30 to-accent/20 flex items-center justify-center flex-shrink-0">
@@ -51,7 +51,7 @@ const WhyChooseSection = () => {
           {/* Right — stat panel */}
           <div className="relative animate-scale-in delay-200">
             <div className="absolute -inset-8 bg-gradient-to-br from-accent/15 to-primary/20 blur-3xl rounded-full pointer-events-none" />
-            <div className="glass-panel relative p-10 space-y-8">
+            <div className="bg-white rounded-2xl border-2 border-orange-300 shadow-md relative p-10 space-y-8">
               <div>
                 <div className="eyebrow mb-2"><span>Field intelligence</span></div>
                 <div className="text-5xl md:text-6xl font-display font-bold gradient-text-gold">

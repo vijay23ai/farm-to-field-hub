@@ -8,7 +8,7 @@ const CTASection = () => {
   return (
     <section className="py-24 md:py-32 relative overflow-hidden">
       <div className="container mx-auto px-4">
-        <div className="glass-panel relative overflow-hidden p-12 md:p-20 text-center">
+        <div className="bg-white rounded-2xl border-2 border-orange-300 shadow-md relative overflow-hidden p-12 md:p-20 text-center">
           {/* glow accents */}
           <div className="absolute -top-20 -left-20 w-80 h-80 rounded-full bg-accent/15 blur-3xl pointer-events-none" />
           <div className="absolute -bottom-20 -right-20 w-80 h-80 rounded-full bg-primary/25 blur-3xl pointer-events-none" />

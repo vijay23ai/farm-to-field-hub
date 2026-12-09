@@ -9,7 +9,7 @@ const Footer = () => {
     <footer className="py-12 bg-card border-t border-border/50">
       <div className="container mx-auto px-4">
         {/* Development Notice */}
-        <div className="mb-8 p-4 rounded-xl bg-accent/30 border border-border">
+        <div className="mb-8 p-4 rounded-xl bg-secondary border border-border">
           <p className="text-sm text-muted-foreground text-center">
             {t("footer.devNote")}
           </p>

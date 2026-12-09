@@ -15,9 +15,9 @@ const HeroSection = () => {
 
   return (
     <section className="relative min-h-screen flex items-center overflow-hidden pt-28 pb-16">
-      {/* Ambient gold glow */}
-      <div className="absolute -top-32 -left-32 w-[480px] h-[480px] rounded-full bg-accent/10 blur-[120px] pointer-events-none" />
-      <div className="absolute bottom-0 right-0 w-[520px] h-[520px] rounded-full bg-primary/15 blur-[140px] pointer-events-none" />
+      {/* Subtle ambient glow */}
+      <div className="absolute -top-32 -left-32 w-[480px] h-[480px] rounded-full bg-slate-100/70 blur-[120px] pointer-events-none" />
+      <div className="absolute bottom-0 right-0 w-[520px] h-[520px] rounded-full bg-primary/5 blur-[140px] pointer-events-none" />
 
       <div className="container relative z-10 mx-auto px-4">
         <div className="grid lg:grid-cols-12 gap-12 items-center">
@@ -55,7 +55,7 @@ const HeroSection = () => {
               {stats.map((s, i) => (
                 <div
                   key={s.label}
-                  className={`gold-border px-4 py-4 animate-fade-up delay-${(i + 2) * 100}`}
+                  className={`bg-white rounded-2xl border-2 border-orange-300 shadow-sm px-4 py-4 animate-fade-up delay-${(i + 2) * 100}`}
                 >
                   <div className="relative z-10">
                     <div className="text-2xl md:text-3xl font-display font-bold gradient-text-gold mb-1">
@@ -73,11 +73,11 @@ const HeroSection = () => {
           {/* RIGHT — image */}
           <div className="lg:col-span-5 animate-scale-in delay-200">
             <div className="relative">
-              {/* Decorative gold ring */}
-              <div className="absolute -inset-6 rounded-[2rem] border border-accent/20 pointer-events-none" />
-              <div className="absolute -inset-2 rounded-[1.75rem] bg-gradient-to-br from-accent/30 via-transparent to-primary/30 blur-2xl opacity-60 pointer-events-none" />
+              {/* Decorative orange ring */}
+              <div className="absolute -inset-6 rounded-[2rem] border border-orange-200 pointer-events-none" />
+              <div className="absolute -inset-2 rounded-[1.75rem] bg-gradient-to-br from-orange-100/60 via-transparent to-primary/20 blur-2xl opacity-60 pointer-events-none" />
 
-              <div className="relative rounded-[1.5rem] overflow-hidden glass-panel p-1.5">
+              <div className="relative rounded-[1.5rem] overflow-hidden bg-white border-2 border-orange-300 shadow-md p-1.5">
                 <img
                   src={heroImg}
                   alt="Smart farming — seedling with data overlay"
@@ -88,7 +88,7 @@ const HeroSection = () => {
                 {/* Floating badge */}
                 <div className="absolute top-6 left-6 glass-panel px-4 py-2.5 flex items-center gap-2 animate-float-slow">
                   <div className="w-2 h-2 rounded-full bg-primary-glow shadow-[0_0_12px_hsl(var(--primary-glow))]" />
-                  <span className="text-xs font-medium tracking-wide text-cream">Live AI Insights</span>
+                  <span className="text-xs font-medium tracking-wide text-foreground">Live AI Insights</span>
                 </div>
                 <div className="absolute bottom-6 right-6 glass-panel px-4 py-3 animate-float-slow" style={{ animationDelay: "1.5s" }}>
                   <div className="flex items-center gap-2">

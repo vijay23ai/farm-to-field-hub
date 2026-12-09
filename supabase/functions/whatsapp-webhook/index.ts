@@ -1,4 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { AI_GATEWAY_URL, AI_MODEL, retrieveRagForEdgeRequest } from "../_shared/edge-runtime.ts";
+import { formatSourcesFooter } from "../_shared/rag.ts";
 
 // Twilio sends application/x-www-form-urlencoded webhooks.
 // Configure the Twilio WhatsApp sandbox/sender "WHEN A MESSAGE COMES IN" to:
@@ -10,9 +12,9 @@ const corsHeaders = {
 };
 
 const GATEWAY_URL = "https://connector-gateway.lovable.dev/twilio";
-const AI_URL = "https://ai.gateway.lovable.dev/v1/chat/completions";
+const AI_URL = AI_GATEWAY_URL;
 
-const SYSTEM_PROMPT = `You are AgriPath AI, a friendly LLaMA-powered farming assistant on WhatsApp.
+const SYSTEM_PROMPT = `You are AgriPath AI, a friendly Gemini-powered farming assistant on WhatsApp.
 - Reply in the same language the farmer used (English, Telugu, Hindi, Tamil, Kannada, or Marathi).
 - Use very simple, farmer-friendly words.
 - Keep replies SHORT (under 6 lines) and use bullet points or numbered steps.
@@ -53,9 +55,18 @@ async function isValidTwilioSignature(
   return diff === 0;
 }
 
-async function callAI(messages: any[]) {
+async function callAI(messages: any[], queryText: string) {
   const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
   if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY not configured");
+
+  const { docs: ragDocs, ragContext } = await retrieveRagForEdgeRequest({
+    query: queryText,
+    topK: 3,
+  });
+
+  const systemContent = ragContext
+    ? `${SYSTEM_PROMPT}\n\n${ragContext}`
+    : SYSTEM_PROMPT;
 
   const res = await fetch(AI_URL, {
     method: "POST",
@@ -64,8 +75,8 @@ async function callAI(messages: any[]) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: "google/gemini-3-flash-preview",
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+      model: AI_MODEL,
+      messages: [{ role: "system", content: systemContent }, ...messages],
     }),
   });
 
@@ -75,7 +86,9 @@ async function callAI(messages: any[]) {
     return "⚠️ Sorry, I'm having trouble right now. Please try again in a moment.";
   }
   const data = await res.json();
-  return data?.choices?.[0]?.message?.content?.trim() || "🌱 I didn't catch that — please rephrase.";
+  const reply = data?.choices?.[0]?.message?.content?.trim() || "🌱 I didn't catch that — please rephrase.";
+  const footer = formatSourcesFooter(ragDocs, "en", true);
+  return footer ? `${reply}${footer}` : reply;
 }
 
 async function fetchTwilioMediaAsBase64(mediaUrl: string): Promise<string | null> {
@@ -199,21 +212,24 @@ serve(async (req) => {
           "📷 I see your photo, but I can't open it right now. Please describe the symptoms in a message and I'll help.";
       } else {
         const mime = payload.MediaContentType0 || "image/jpeg";
-        aiReply = await callAI([
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `Farmer sent a photo of a plant. Question: ${body || "What disease is this and how do I treat it?"}`,
-              },
-              { type: "image_url", image_url: { url: `data:${mime};base64,${base64}` } },
-            ],
-          },
-        ]);
+        aiReply = await callAI(
+          [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: `Farmer sent a photo of a plant. Question: ${body || "What disease is this and how do I treat it?"}`,
+                },
+                { type: "image_url", image_url: { url: `data:${mime};base64,${base64}` } },
+              ],
+            },
+          ],
+          body || "plant leaf disease treatment organic chemical safety",
+        );
       }
     } else if (body) {
-      aiReply = await callAI([{ role: "user", content: body }]);
+      aiReply = await callAI([{ role: "user", content: body }], body);
     } else {
       aiReply =
         "👋 Namaste! I'm AgriPath AI 🌱\nAsk me about:\n• Crop advice\n• Disease (send a leaf photo)\n• Mandi prices\n• Govt schemes";
